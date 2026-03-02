@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""
+Buggy Flask Application - Project1 Self-Healing DevOps Pipeline
+========================================
+This application has INTENTIONAL BUGS for demonstrating
+the self-healing DevOps pipeline.
+
+Endpoints:
+  GET /              - Welcome message
+  GET /health        - Health check (always returns 200)
+  GET /crash/divide  - Triggers ZeroDivisionError
+  GET /crash/keyerror - Triggers KeyError
+  GET /crash/typeerror - Triggers TypeError
+  GET /crash/memory  - Triggers MemoryError
+  GET /crash/random  - Triggers random exception
+
+All errors are logged with full tracebacks to:
+  {{ log_file_path | default('/var/log/buggy-app/application.log') }}
+"""
+
+import logging
+import random
+import traceback
+import sys
+from datetime import datetime
+from flask import Flask, jsonify, request
+
+# ==============================================
+# Logging Configuration
+# ==============================================
+LOG_FILE = "{{ log_file_path | default('/var/log/buggy-app/application.log') }}"
+LOG_FORMAT = "%(asctime)s - %(levelname)s - %(name)s - %(message)s"
+
+# Configure root logger
+logging.basicConfig(
+    level=logging.INFO,
+    format=LOG_FORMAT,
+    handlers=[
+        logging.FileHandler(LOG_FILE),
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+logger = logging.getLogger("buggy-app")
+
+# ==============================================
+# Flask Application
+# ==============================================
+app = Flask(__name__)
+
+# Request logging middleware
+@app.before_request
+def log_request():
+    """Log every incoming request."""
+    logger.info(f"REQUEST: {request.method} {request.path} from {request.remote_addr}")
+
+@app.after_request
+def log_response(response):
+    """Log every response."""
+    logger.info(f"RESPONSE: {response.status_code} for {request.path}")
+    return response
+
+# ==============================================
+# Healthy Endpoints
+# ==============================================
+@app.route("/")
+def index():
+    """Welcome endpoint."""
+    logger.info("Index page accessed")
+    return jsonify({
+        "message": "Welcome to the Buggy App!",
+        "status": "running",
+        "endpoints": {
+            "/health": "Health check",
+            "/crash/divide": "Trigger ZeroDivisionError",
+            "/crash/keyerror": "Trigger KeyError",
+            "/crash/typeerror": "Trigger TypeError",
+            "/crash/memory": "Trigger MemoryError",
+            "/crash/random": "Trigger random exception"
+        }
+    })
+
+@app.route("/health")
+def health():
+    """Health check endpoint - always returns 200."""
+    return jsonify({"status": "healthy", "timestamp": datetime.utcnow().isoformat()})
+
+# ==============================================
+# Buggy Endpoints (Intentional Crashes)
+# ==============================================
+
+@app.route("/crash/divide")
+def crash_divide():
+    """
+    BUG: Division by zero error.
+    
+    The AI agent should suggest:
+    - Adding a check for zero divisor
+    - Returning an error response instead of crashing
+    """
+    logger.warning("Attempting division operation...")
+    numerator = 100
+    divisor = 0  # BUG: This will cause ZeroDivisionError
+    
+    result = numerator / divisor  # This line crashes!
+    return jsonify({"result": result})
+
+
+@app.route("/crash/keyerror")
+def crash_keyerror():
+    """
+    BUG: Accessing missing dictionary key.
+    
+    The AI agent should suggest:
+    - Using dict.get() with a default value
+    - Checking if key exists before accessing
+    """
+    logger.warning("Attempting dictionary access...")
+    data = {"name": "test", "value": 42}
+    
+    # BUG: 'missing_key' doesn't exist in the dictionary
+    result = data["missing_key"]  # This line crashes!
+    return jsonify({"result": result})
+
+
+@app.route("/crash/typeerror")
+def crash_typeerror():
+    """
+    BUG: Type mismatch in operation.
+    
+    The AI agent should suggest:
+    - Type checking before operations
+    - Converting types appropriately
+    """
+    logger.warning("Attempting type operation...")
+    text = "Hello"
+    number = 42
+    
+    # BUG: Cannot concatenate string and integer without conversion
+    result = text + number  # This line crashes!
+    return jsonify({"result": result})
+
+
+@app.route("/crash/memory")
+def crash_memory():
+    """
+    BUG: Memory allocation error.
+    
+    The AI agent should suggest:
+    - Adding resource limits
+    - Using generators instead of lists
+    - Adding input validation
+    """
+    logger.warning("Attempting large memory allocation...")
+    
+    # BUG: Trying to allocate way too much memory
+    # This creates a list with 10 billion elements
+    huge_list = [0] * (10 ** 10)  # This line crashes!
+    return jsonify({"list_size": len(huge_list)})
+
+
+@app.route("/crash/random")
+def crash_random():
+    """
+    BUG: Random exception type.
+    
+    Randomly chooses one of several exception types to raise.
+    Good for testing that the AI agent can handle various errors.
+    """
+    logger.warning("Triggering random crash...")
+    
+    exceptions = [
+        (ValueError, "Invalid value provided"),
+        (RuntimeError, "Runtime error occurred"),
+        (IndexError, "Index out of range"),
+        (AttributeError, "Attribute not found"),
+        (FileNotFoundError, "File does not exist"),
+    ]
+    
+    exc_class, message = random.choice(exceptions)
+    logger.error(f"About to raise: {exc_class.__name__}")
+    raise exc_class(message)  # This line crashes!
+
+
+# ==============================================
+# Error Handlers
+# ==============================================
+@app.errorhandler(Exception)
+def handle_exception(e):
+    """
+    Global exception handler.
+    Logs the full traceback and returns a JSON error response.
+    
+    NOTE: This handler catches the exception but still logs it
+    as an ERROR, which is what we want for the AI agent to detect.
+    """
+    # Get full traceback
+    tb = traceback.format_exc()
+    
+    # Log the error with full traceback
+    logger.error(
+        f"UNHANDLED EXCEPTION: {type(e).__name__}: {str(e)}\n"
+        f"Traceback:\n{tb}"
+    )
+    
+    # Return JSON error response
+    return jsonify({
+        "error": True,
+        "exception_type": type(e).__name__,
+        "message": str(e),
+        "traceback": tb.split("\n")
+    }), 500
+
+
+# ==============================================
+# Main Entry Point
+# ==============================================
+if __name__ == "__main__":
+    logger.info("=" * 50)
+    logger.info("Starting Buggy Flask Application")
+    logger.info(f"Log file: {LOG_FILE}")
+    logger.info("=" * 50)
+    
+    # Run with debug=False for production-like behavior
+    # The app will still log errors but won't show debug pages
+    app.run(
+        host="0.0.0.0",
+        port={{ buggy_app_port }},
+        debug=False,
+        threaded=True
+    )

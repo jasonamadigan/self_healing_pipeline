@@ -1,0 +1,227 @@
+---
+# ==============================================
+# Playbook: 03_create_iam_role.yml
+# Purpose: Create IAM role with CloudWatch permissions for EC2
+# Sprint: 2
+# 
+# WHY IAM ROLES INSTEAD OF CREDENTIALS:
+# - Credentials on disk are a security risk
+# - IAM roles provide temporary, auto-rotated credentials
+# - Follows AWS best practices for EC2 workloads
+# - Instance profile is the "container" that attaches role to EC2
+# ==============================================
+- name: Create IAM Role and Instance Profile for EC2
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - ../group_vars/all.yml
+    - ../group_vars/ec2_instance.yml
+
+  vars:
+    iam_role_name: "ai-devops-lab-ec2-role"
+    instance_profile_name: "ai-devops-lab-ec2-profile"
+
+  tasks:
+    # ============================================
+    # STEP 1: Create IAM Role
+    # The "assume role policy" defines WHO can use this role
+    # (in this case, EC2 service)
+    # ============================================
+    - name: Create IAM role for EC2
+      amazon.aws.iam_role:
+        name: "{{ iam_role_name }}"
+        region: "{{ aws_region }}"
+        assume_role_policy_document: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "ec2.amazonaws.com"
+                },
+                "Action": "sts:AssumeRole"
+              }
+            ]
+          }
+        description: "IAM role for Project1 Self-Healing DevOps Pipeline EC2 instance - CloudWatch access"
+        tags: "{{ project_tags }}"
+        state: present
+      register: iam_role
+
+    # ============================================
+    # STEP 2: Create and attach inline policy
+    # This defines WHAT the role can do
+    # Scoped to only CloudWatch Logs actions we need
+    # ============================================
+    - name: Attach CloudWatch Logs policy to role
+      amazon.aws.iam_policy:
+        iam_type: role
+        iam_name: "{{ iam_role_name }}"
+        policy_name: "CloudWatchLogsAccess"
+        policy_json: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "logs:CreateLogGroup",
+                  "logs:CreateLogStream",
+                  "logs:PutLogEvents",
+                  "logs:DescribeLogStreams",
+                  "logs:DescribeLogGroups"
+                ],
+                "Resource": [
+                  "arn:aws:logs:{{ aws_region }}:*:log-group:/project1-self_healing_devops_pipeline/*",
+                  "arn:aws:logs:{{ aws_region }}:*:log-group:/project1-self_healing_devops_pipeline/*:*"
+                ]
+              },
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "cloudwatch:PutMetricData"
+                ],
+                "Resource": "*"
+              },
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "ec2:DescribeTags"
+                ],
+                "Resource": "*"
+              }
+            ]
+          }
+        state: present
+
+    # ============================================
+    # STEP 3: Create Instance Profile
+    # Instance profiles are the mechanism to attach
+    # IAM roles to EC2 instances
+    # ============================================
+    - name: Create instance profile
+      amazon.aws.iam_instance_profile:
+        name: "{{ instance_profile_name }}"
+        role: "{{ iam_role_name }}"
+        region: "{{ aws_region }}"
+        state: present
+      register: instance_profile
+
+    - name: Wait for instance profile to be available
+      ansible.builtin.pause:
+        seconds: 10
+        prompt: "Waiting for IAM instance profile propagation..."
+
+    # ============================================
+    # STEP 4: Attach Instance Profile to EC2
+    # This gives our running instance the permissions
+    # ============================================
+    - name: Check if instance already has a profile
+      amazon.aws.ec2_instance_info:
+        instance_ids:
+          - "{{ ec2_instance_id }}"
+        region: "{{ aws_region }}"
+      register: instance_info
+
+    - name: Stop instance to attach IAM profile (if no profile attached)
+      amazon.aws.ec2_instance:
+        instance_ids:
+          - "{{ ec2_instance_id }}"
+        region: "{{ aws_region }}"
+        state: stopped
+        wait: true
+      when: instance_info.instances[0].iam_instance_profile is not defined
+
+    - name: Attach instance profile to EC2
+      amazon.aws.ec2_instance:
+        instance_ids:
+          - "{{ ec2_instance_id }}"
+        region: "{{ aws_region }}"
+        instance_role: "{{ instance_profile_name }}"
+        state: running
+        wait: true
+      register: attach_result
+
+    - name: Wait for instance to be fully running
+      amazon.aws.ec2_instance_info:
+        instance_ids:
+          - "{{ ec2_instance_id }}"
+        region: "{{ aws_region }}"
+      register: running_instance
+      until: running_instance.instances[0].state.name == 'running'
+      retries: 30
+      delay: 10
+
+    # ============================================
+    # STEP 5: Update EC2 instance info (IP may have changed)
+    # ============================================
+    - name: Get updated instance details
+      amazon.aws.ec2_instance_info:
+        instance_ids:
+          - "{{ ec2_instance_id }}"
+        region: "{{ aws_region }}"
+      register: updated_instance
+
+    - name: Update ec2_instance.yml with new IP (if changed)
+      ansible.builtin.copy:
+        content: |
+          ---
+          # Generated by 03_create_iam_role.yml (updated)
+          ec2_instance_id: "{{ ec2_instance_id }}"
+          ec2_public_ip: "{{ updated_instance.instances[0].public_ip_address }}"
+          ec2_private_ip: "{{ updated_instance.instances[0].private_ip_address }}"
+        dest: "../group_vars/ec2_instance.yml"
+        mode: '0644'
+
+    - name: Update inventory file
+      ansible.builtin.copy:
+        content: |
+          # Generated by 03_create_iam_role.yml (updated)
+          [lab_servers]
+          {{ updated_instance.instances[0].public_ip_address }} ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/project1-self_healing_devops_pipeline-key
+
+          [lab_servers:vars]
+          ansible_python_interpreter=/usr/bin/python3
+        dest: "../inventory/hosts"
+        mode: '0644'
+
+    # ============================================
+    # STEP 6: Save IAM resource IDs
+    # ============================================
+    - name: Save IAM resources to file
+      ansible.builtin.copy:
+        content: |
+          ---
+          # Generated by 03_create_iam_role.yml
+          iam_role_name: "{{ iam_role_name }}"
+          iam_role_arn: "{{ iam_role.iam_role.arn }}"
+          instance_profile_name: "{{ instance_profile_name }}"
+        dest: "../group_vars/iam_resources.yml"
+        mode: '0644'
+
+    # ============================================
+    # Summary
+    # ============================================
+    - name: "=== IAM SETUP COMPLETE ==="
+      ansible.builtin.debug:
+        msg:
+          - "=========================================="
+          - "IAM Role and Instance Profile Created!"
+          - "=========================================="
+          - ""
+          - "Role Name: {{ iam_role_name }}"
+          - "Role ARN: {{ iam_role.iam_role.arn }}"
+          - "Instance Profile: {{ instance_profile_name }}"
+          - ""
+          - "EC2 Instance: {{ ec2_instance_id }}"
+          - "Updated Public IP: {{ updated_instance.instances[0].public_ip_address }}"
+          - ""
+          - "The instance now has permissions to:"
+          - "  - Create CloudWatch Log Groups/Streams"
+          - "  - Write log events to CloudWatch Logs"
+          - ""
+          - "NEXT STEP: Run 04_configure_instance.yml"
+          - "=========================================="

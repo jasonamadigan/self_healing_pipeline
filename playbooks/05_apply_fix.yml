@@ -1,0 +1,281 @@
+---
+# ==============================================
+# Playbook: 05_apply_fix.yml
+# Purpose: Apply AI-generated fixes to the buggy app
+# Sprint: 3
+#
+# This playbook is called by the AI Agent to apply fixes.
+# It receives the fix content via extra variables.
+#
+# Usage:
+#   ansible-playbook playbooks/05_apply_fix.yml \
+#     -e "fix_file=/path/to/fix.py" \
+#     -e "function_name=crash_divide" \
+#     -e "fix_explanation='Added zero check'"
+# ==============================================
+- name: Apply AI-Generated Fix to Buggy App
+  hosts: lab_servers
+  become: true
+
+  vars:
+    app_path: /opt/buggy-app/app.py
+    backup_path: /opt/buggy-app/app.py.backup
+    fix_file: ""  # Passed via -e
+    function_name: ""  # Passed via -e
+    fix_explanation: "AI-generated fix"  # Passed via -e
+
+  pre_tasks:
+    # ============================================
+    # Validate inputs
+    # ============================================
+    - name: Validate fix_file is provided
+      ansible.builtin.fail:
+        msg: "fix_file must be provided via -e flag"
+      when: fix_file == ""
+
+    - name: Validate function_name is provided
+      ansible.builtin.fail:
+        msg: "function_name must be provided via -e flag"
+      when: function_name == ""
+
+    - name: Check fix file exists locally
+      ansible.builtin.stat:
+        path: "{{ fix_file }}"
+      delegate_to: localhost
+      become: false
+      register: fix_file_stat
+
+    - name: Fail if fix file doesn't exist
+      ansible.builtin.fail:
+        msg: "Fix file not found: {{ fix_file }}"
+      when: not fix_file_stat.stat.exists
+
+  tasks:
+    # ============================================
+    # STEP 1: Create backup of current app
+    # ============================================
+    - name: Create backup of current app.py
+      ansible.builtin.copy:
+        src: "{{ app_path }}"
+        dest: "{{ backup_path }}"
+        remote_src: true
+        mode: '0644'
+      register: backup_result
+
+    - name: Log backup creation
+      ansible.builtin.debug:
+        msg: "Backup created at {{ backup_path }}"
+
+    # ============================================
+    # STEP 2: Read fix content
+    # ============================================
+    - name: Read fix content from local file
+      ansible.builtin.slurp:
+        src: "{{ fix_file }}"
+      delegate_to: localhost
+      become: false
+      register: fix_content_raw
+
+    - name: Decode fix content
+      ansible.builtin.set_fact:
+        fix_content: "{{ fix_content_raw.content | b64decode }}"
+
+    - name: Display fix being applied
+      ansible.builtin.debug:
+        msg:
+          - "Applying fix for function: {{ function_name }}"
+          - "Explanation: {{ fix_explanation }}"
+          - "Fix content preview: {{ fix_content[:200] }}..."
+
+    # ============================================
+    # STEP 3: Read current app.py
+    # ============================================
+    - name: Read current app.py
+      ansible.builtin.slurp:
+        src: "{{ app_path }}"
+      register: current_app_raw
+
+    - name: Decode current app
+      ansible.builtin.set_fact:
+        current_app: "{{ current_app_raw.content | b64decode }}"
+
+    # ============================================
+    # STEP 4: Apply the fix using Python
+    # We use a Python script to safely replace the function
+    # ============================================
+    - name: Create fix application script
+      ansible.builtin.copy:
+        content: |
+          #!/usr/bin/env python3
+          """
+          Fix application script - replaces a function in app.py
+          """
+          import re
+          import sys
+
+          def replace_function(original_code: str, function_name: str, new_function: str) -> str:
+              """
+              Replace a function definition in the original code.
+              
+              Args:
+                  original_code: The original Python file content
+                  function_name: Name of the function to replace
+                  new_function: The new function code
+                  
+              Returns:
+                  Modified code with the function replaced
+              """
+              # Pattern to match the entire function (including decorators)
+              # This matches from 'def function_name' to the next function or end of class
+              pattern = rf'(@\w+\([^)]*\)\s*\n)?def {function_name}\s*\([^)]*\):[^\n]*\n((?:[ \t]+[^\n]*\n)*)'
+              
+              # Find all functions to understand the structure
+              all_functions = re.findall(r'def (\w+)\s*\(', original_code)
+              
+              # Find the function to replace
+              match = re.search(pattern, original_code)
+              
+              if not match:
+                  print(f"ERROR: Function '{function_name}' not found in original code", file=sys.stderr)
+                  sys.exit(1)
+              
+              # Get the indentation from the original
+              original_indent = ""
+              for line in original_code[match.start():match.end()].split('\n'):
+                  if line.strip().startswith('def '):
+                      original_indent = line[:len(line) - len(line.lstrip())]
+                      break
+              
+              # Ensure new function has proper indentation
+              new_function_lines = new_function.strip().split('\n')
+              indented_new_function = '\n'.join(
+                  original_indent + line if line.strip() else line
+                  for line in new_function_lines
+              )
+              
+              # Replace the function
+              new_code = original_code[:match.start()] + indented_new_function + '\n\n' + original_code[match.end():]
+              
+              return new_code
+
+          if __name__ == "__main__":
+              # Read inputs
+              app_path = sys.argv[1]
+              function_name = sys.argv[2]
+              fix_path = sys.argv[3]
+              
+              with open(app_path, 'r') as f:
+                  original_code = f.read()
+              
+              with open(fix_path, 'r') as f:
+                  new_function = f.read()
+              
+              # Apply the fix
+              new_code = replace_function(original_code, function_name, new_function)
+              
+              # Write the result
+              with open(app_path, 'w') as f:
+                  f.write(new_code)
+              
+              print(f"Successfully replaced function: {function_name}")
+        dest: /tmp/apply_fix.py
+        mode: '0755'
+
+    # ============================================
+    # STEP 5: Copy fix content to remote
+    # ============================================
+    - name: Copy fix content to remote server
+      ansible.builtin.copy:
+        content: "{{ fix_content }}"
+        dest: /tmp/fix_content.py
+        mode: '0644'
+
+    # ============================================
+    # STEP 6: Apply the fix
+    # ============================================
+    - name: Apply the fix
+      ansible.builtin.command:
+        cmd: "python3 /tmp/apply_fix.py {{ app_path }} {{ function_name }} /tmp/fix_content.py"
+      register: apply_result
+
+    - name: Display apply result
+      ansible.builtin.debug:
+        msg: "{{ apply_result.stdout }}"
+
+    # ============================================
+    # STEP 7: Validate syntax
+    # ============================================
+    - name: Validate Python syntax
+      ansible.builtin.command:
+        cmd: "python3 -m py_compile {{ app_path }}"
+      register: syntax_check
+      failed_when: false
+
+    - name: Rollback if syntax is invalid
+      when: syntax_check.rc != 0
+      block:
+        - name: Restore from backup
+          ansible.builtin.copy:
+            src: "{{ backup_path }}"
+            dest: "{{ app_path }}"
+            remote_src: true
+            mode: '0644'
+
+        - name: Fail with syntax error
+          ansible.builtin.fail:
+            msg: "Fix resulted in invalid Python syntax. Rolled back to backup."
+
+    # ============================================
+    # STEP 8: Restart the application
+    # ============================================
+    - name: Restart buggy-app service
+      ansible.builtin.systemd:
+        name: buggy-app
+        state: restarted
+        daemon_reload: false
+
+    - name: Wait for app to be ready
+      ansible.builtin.wait_for:
+        port: 5000
+        delay: 2
+        timeout: 30
+
+    # ============================================
+    # STEP 9: Verify app is running
+    # ============================================
+    - name: Test app health endpoint
+      ansible.builtin.uri:
+        url: "http://localhost:5000/health"
+        return_content: true
+      register: health_check
+      retries: 3
+      delay: 2
+      until: health_check.status == 200
+
+    # ============================================
+    # Cleanup
+    # ============================================
+    - name: Clean up temporary files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /tmp/apply_fix.py
+        - /tmp/fix_content.py
+
+    # ============================================
+    # Summary
+    # ============================================
+    - name: "=== FIX APPLIED SUCCESSFULLY ==="
+      ansible.builtin.debug:
+        msg:
+          - "=========================================="
+          - "Fix Applied Successfully!"
+          - "=========================================="
+          - ""
+          - "Function: {{ function_name }}"
+          - "Explanation: {{ fix_explanation }}"
+          - ""
+          - "Backup saved to: {{ backup_path }}"
+          - "App restarted and healthy"
+          - "=========================================="

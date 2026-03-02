@@ -1,0 +1,97 @@
+---
+# ==============================================
+# Role: cloudwatch_agent
+# Purpose: Install and configure Amazon CloudWatch Agent
+# 
+# The CloudWatch Agent:
+# - Collects logs from files and ships to CloudWatch Logs
+# - Collects system metrics (CPU, memory, disk)
+# - Runs as a systemd service
+# - Configured via JSON file
+# ==============================================
+
+# ============================================
+# STEP 1: Download and install CloudWatch Agent
+# Using the official .deb package from AWS
+# ============================================
+- name: Download CloudWatch Agent
+  ansible.builtin.get_url:
+    url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb"
+    dest: "/tmp/amazon-cloudwatch-agent.deb"
+    mode: '0644'
+  register: download_result
+
+- name: Install CloudWatch Agent
+  ansible.builtin.apt:
+    deb: "/tmp/amazon-cloudwatch-agent.deb"
+    state: present
+  become: true
+
+# ============================================
+# STEP 2: Create log directories
+# The application will write logs here
+# ============================================
+- name: Create log directory for application
+  ansible.builtin.file:
+    path: /var/log/buggy-app
+    state: directory
+    owner: ubuntu
+    group: ubuntu
+    mode: '0755'
+  become: true
+
+# ============================================
+# STEP 3: Deploy CloudWatch Agent configuration
+# This JSON file tells the agent:
+# - Which log files to monitor
+# - Which CloudWatch Log Group to send them to
+# - Log format and timestamp parsing
+# ============================================
+- name: Deploy CloudWatch Agent configuration
+  ansible.builtin.template:
+    src: amazon-cloudwatch-agent.json.j2
+    dest: /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+    owner: root
+    group: root
+    mode: '0644'
+  become: true
+
+# ============================================
+# STEP 4: Start CloudWatch Agent
+# The agent reads configuration and begins tailing logs
+# ============================================
+- name: Start CloudWatch Agent with configuration
+  ansible.builtin.command:
+    cmd: >
+      /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
+      -a fetch-config
+      -m ec2
+      -s
+      -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+  become: true
+  register: agent_start
+  changed_when: "'Successfully fetched the config' in agent_start.stdout or agent_start.rc == 0"
+
+# ============================================
+# STEP 5: Enable agent to start on boot
+# ============================================
+- name: Enable CloudWatch Agent service
+  ansible.builtin.systemd:
+    name: amazon-cloudwatch-agent
+    enabled: true
+    state: started
+  become: true
+
+# ============================================
+# STEP 6: Verify agent is running
+# ============================================
+- name: Check CloudWatch Agent status
+  ansible.builtin.command:
+    cmd: /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a status
+  become: true
+  register: agent_status
+  changed_when: false
+
+- name: Display agent status
+  ansible.builtin.debug:
+    msg: "{{ agent_status.stdout_lines }}"

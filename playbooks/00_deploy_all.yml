@@ -1,0 +1,26 @@
+---
+# ==============================================
+# Playbook: 00_deploy_all.yml
+# Purpose: Deploy entire infrastructure in one command
+# 
+# Usage:
+#   ansible-playbook playbooks/00_deploy_all.yml
+#
+# This runs all playbooks in sequence:
+#   1. Provision VPC
+#   2. Provision EC2
+#   3. Create IAM Role
+#   4. Configure Instance (CloudWatch + App)
+# ==============================================
+
+- name: "STAGE 1: Provision VPC and Networking"
+  ansible.builtin.import_playbook: 01_provision_vpc.yml
+
+- name: "STAGE 2: Provision EC2 Instance"
+  ansible.builtin.import_playbook: 02_provision_ec2.yml
+
+- name: "STAGE 3: Create IAM Role for CloudWatch"
+  ansible.builtin.import_playbook: 03_create_iam_role.yml
+
+- name: "STAGE 4: Configure Instance with CloudWatch Agent and App"
+  ansible.builtin.import_playbook: 04_configure_instance.yml

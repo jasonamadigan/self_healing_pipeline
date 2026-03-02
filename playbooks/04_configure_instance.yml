@@ -1,0 +1,121 @@
+---
+# ==============================================
+# Playbook: 04_configure_instance.yml
+# Purpose: Configure EC2 with CloudWatch Agent and Buggy App
+# Sprint: 2
+# Prerequisites: 
+#   - 01_provision_vpc.yml
+#   - 02_provision_ec2.yml
+#   - 03_create_iam_role.yml
+# ==============================================
+- name: Configure EC2 Instance with CloudWatch and Buggy App
+  hosts: lab_servers
+  become: false  # Roles handle privilege escalation
+
+  vars_files:
+    - ../group_vars/all.yml
+
+  vars:
+    # Additional variables for templates
+    log_file_path: "/var/log/buggy-app/application.log"
+
+  pre_tasks:
+    # ============================================
+    # Verify we can connect
+    # ============================================
+    - name: Wait for SSH to be available
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Display target information
+      ansible.builtin.debug:
+        msg:
+          - "Configuring: {{ ansible_host }}"
+          - "Instance ID: {{ ansible_ec2_instance_id | default('unknown') }}"
+          - "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+
+  roles:
+    # ============================================
+    # Role 1: Install and configure CloudWatch Agent
+    # ============================================
+    - role: cloudwatch_agent
+      tags:
+        - cloudwatch
+        - monitoring
+
+    # ============================================
+    # Role 2: Deploy Buggy Flask Application
+    # ============================================
+    - role: buggy_app
+      tags:
+        - application
+        - buggy-app
+
+  post_tasks:
+    # ============================================
+    # Final verification
+    # ============================================
+    - name: Verify CloudWatch Agent is running
+      ansible.builtin.command:
+        cmd: systemctl is-active amazon-cloudwatch-agent
+      register: cw_status
+      changed_when: false
+      failed_when: cw_status.stdout != "active"
+      become: true
+
+    - name: Verify Buggy App is running
+      ansible.builtin.command:
+        cmd: systemctl is-active buggy-app
+      register: app_status
+      changed_when: false
+      failed_when: app_status.stdout != "active"
+      become: true
+
+    - name: Test application endpoint
+      ansible.builtin.uri:
+        url: "http://localhost:{{ buggy_app_port }}/"
+        return_content: true
+      register: app_response
+
+    - name: Generate some log entries
+      ansible.builtin.uri:
+        url: "http://localhost:{{ buggy_app_port }}/health"
+      loop: "{{ range(3) | list }}"
+      loop_control:
+        label: "health check {{ item + 1 }}"
+
+    - name: "=== CONFIGURATION COMPLETE ==="
+      ansible.builtin.debug:
+        msg:
+          - "=========================================="
+          - "EC2 Instance Configured Successfully!"
+          - "=========================================="
+          - ""
+          - "CloudWatch Agent: {{ cw_status.stdout }}"
+          - "Buggy App: {{ app_status.stdout }}"
+          - ""
+          - "Application URL: http://{{ ansible_host }}:{{ buggy_app_port }}/"
+          - "Log Group: {{ cloudwatch_log_group }}"
+          - ""
+          - "TEST COMMANDS:"
+          - "  # Trigger a crash"
+          - "  curl http://{{ ansible_host }}:{{ buggy_app_port }}/crash/divide"
+          - ""
+          - "  # View local logs"
+          - "  ssh -i ~/.ssh/project1-self_healing_devops_pipeline-key ubuntu@{{ ansible_host }} \\"
+          - "    'sudo tail -20 /var/log/buggy-app/application.log'"
+          - ""
+          - "  # Check CloudWatch (wait 1-2 minutes for logs)"
+          - "  aws logs filter-log-events \\"
+          - "    --log-group-name {{ cloudwatch_log_group }} \\"
+          - "    --filter-pattern ERROR"
+          - ""
+          - "NEXT STEPS:"
+          - "  1. Trigger crashes using curl commands above"
+          - "  2. Verify logs appear in CloudWatch Console"
+          - "  3. Test Boto3 log retrieval: python test_logs.py"
+          - "  4. Mark Sprint 2 complete in SPRINT_CHECKLIST.md"
+          - "=========================================="

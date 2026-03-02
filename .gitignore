@@ -1,0 +1,46 @@
+# ==============================================
+# Project1 Self-Healing DevOps Pipeline - Git Ignore
+# ==============================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.env
+
+# Ansible
+*.retry
+inventory/hosts
+group_vars/infrastructure.yml
+group_vars/ec2_instance.yml
+
+# AWS
+.aws/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Agent State
+.agent_state/
+
+# Secrets (NEVER commit these!)
+*.pem
+*.key
+secrets/
+credentials/
+
+# Portfolio: Private/personal files — not for public repo
+.claude/
+private/

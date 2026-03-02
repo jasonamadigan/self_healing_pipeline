@@ -1,0 +1,264 @@
+---
+# ==============================================
+# Playbook: 99_teardown.yml
+# Purpose: Destroy ALL lab infrastructure
+# WARNING: This is destructive and irreversible!
+# ==============================================
+- name: Teardown All Lab Infrastructure
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - ../group_vars/all.yml
+
+  vars:
+    # Safety flag - must be explicitly set to true
+    confirm_destroy: false
+
+  tasks:
+    # ============================================
+    # Safety Check
+    # WHY: Prevent accidental destruction.
+    # You must explicitly confirm with:
+    #   -e "confirm_destroy=true"
+    # ============================================
+    - name: "⚠️  SAFETY CHECK"
+      ansible.builtin.fail:
+        msg: |
+          
+          ╔═══════════════════════════════════════════════════════════════╗
+          ║  TEARDOWN BLOCKED - SAFETY CHECK FAILED                       ║
+          ╠═══════════════════════════════════════════════════════════════╣
+          ║  This playbook will PERMANENTLY DELETE:                       ║
+          ║    - All EC2 instances tagged with Project: Project1-Self-Healing-DevOps-Pipeline    ║
+          ║    - The VPC and all networking components                    ║
+          ║    - All data on these instances                              ║
+          ║                                                               ║
+          ║  To proceed, run with:                                        ║
+          ║    ansible-playbook playbooks/99_teardown.yml \               ║
+          ║      -e "confirm_destroy=true"                                ║
+          ╚═══════════════════════════════════════════════════════════════╝
+          
+      when: not confirm_destroy | bool
+
+    - name: "🗑️  TEARDOWN CONFIRMED - Beginning destruction..."
+      ansible.builtin.debug:
+        msg: "User confirmed destruction. Proceeding with teardown."
+
+    # ============================================
+    # STEP 0: Delete CloudWatch Log Groups (Sprint 2)
+    # ============================================
+    - name: Delete CloudWatch Log Groups
+      amazon.aws.cloudwatchlogs_log_group:
+        log_group_name: "{{ item }}"
+        region: "{{ aws_region }}"
+        state: absent
+      loop:
+        - "/project1-self_healing_devops_pipeline/application"
+        - "/project1-self_healing_devops_pipeline/syslog"
+      ignore_errors: true
+
+    # ============================================
+    # STEP 1: Find and terminate EC2 instances
+    # ============================================
+    - name: Find EC2 instances by tag
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Project": "Project1-Self-Healing-DevOps-Pipeline"
+          instance-state-name:
+            - pending
+            - running
+            - stopping
+            - stopped
+      register: ec2_info
+
+    - name: Display instances to be terminated
+      ansible.builtin.debug:
+        msg: "Found {{ ec2_info.instances | length }} instance(s) to terminate"
+
+    - name: Terminate EC2 instances
+      amazon.aws.ec2_instance:
+        instance_ids: "{{ item.instance_id }}"
+        region: "{{ aws_region }}"
+        state: terminated
+        wait: true
+        wait_timeout: 300
+      loop: "{{ ec2_info.instances }}"
+      loop_control:
+        label: "{{ item.instance_id }}"
+      when: ec2_info.instances | length > 0
+
+    - name: Wait for instances to fully terminate
+      ansible.builtin.pause:
+        seconds: 30
+        prompt: "Waiting for EC2 termination to complete..."
+      when: ec2_info.instances | length > 0
+
+    # ============================================
+    # STEP 2: Find VPC
+    # ============================================
+    - name: Find VPC by tag
+      amazon.aws.ec2_vpc_net_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Project": "Project1-Self-Healing-DevOps-Pipeline"
+      register: vpc_info
+
+    - name: Store VPC ID if found
+      ansible.builtin.set_fact:
+        vpc_id: "{{ vpc_info.vpcs[0].vpc_id }}"
+      when: vpc_info.vpcs | length > 0
+
+    # ============================================
+    # STEP 3: Delete Security Groups (except default)
+    # ============================================
+    - name: Find security groups
+      amazon.aws.ec2_security_group_info:
+        region: "{{ aws_region }}"
+        filters:
+          vpc-id: "{{ vpc_id }}"
+      register: sg_info
+      when: vpc_info.vpcs | length > 0
+
+    - name: Delete non-default security groups
+      amazon.aws.ec2_security_group:
+        group_id: "{{ item.group_id }}"
+        region: "{{ aws_region }}"
+        state: absent
+      loop: "{{ sg_info.security_groups | default([]) }}"
+      loop_control:
+        label: "{{ item.group_name }}"
+      when:
+        - vpc_info.vpcs | length > 0
+        - item.group_name != 'default'
+      ignore_errors: true  # May fail if dependencies exist
+
+    # ============================================
+    # STEP 4: Delete Subnets
+    # ============================================
+    - name: Find subnets
+      amazon.aws.ec2_vpc_subnet_info:
+        region: "{{ aws_region }}"
+        filters:
+          vpc-id: "{{ vpc_id }}"
+      register: subnet_info
+      when: vpc_info.vpcs | length > 0
+
+    - name: Delete subnets
+      amazon.aws.ec2_vpc_subnet:
+        vpc_id: "{{ vpc_id }}"
+        cidr: "{{ item.cidr_block }}"
+        region: "{{ aws_region }}"
+        state: absent
+      loop: "{{ subnet_info.subnets | default([]) }}"
+      loop_control:
+        label: "{{ item.subnet_id }}"
+      when: vpc_info.vpcs | length > 0
+
+    # ============================================
+    # STEP 5: Delete Route Tables (except main)
+    # ============================================
+    - name: Find route tables
+      amazon.aws.ec2_vpc_route_table_info:
+        region: "{{ aws_region }}"
+        filters:
+          vpc-id: "{{ vpc_id }}"
+      register: rt_info
+      when: vpc_info.vpcs | length > 0
+
+    - name: Delete non-main route tables
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc_id }}"
+        route_table_id: "{{ item.route_table_id }}"
+        region: "{{ aws_region }}"
+        lookup: id
+        state: absent
+      loop: "{{ rt_info.route_tables | default([]) }}"
+      loop_control:
+        label: "{{ item.route_table_id }}"
+      when:
+        - vpc_info.vpcs | length > 0
+        - not (item.associations | selectattr('main', 'defined') | selectattr('main', 'equalto', true) | list | length > 0)
+      ignore_errors: true
+
+    # ============================================
+    # STEP 6: Delete Internet Gateway
+    # ============================================
+    - name: Find internet gateways
+      amazon.aws.ec2_vpc_igw_info:
+        region: "{{ aws_region }}"
+        filters:
+          "attachment.vpc-id": "{{ vpc_id }}"
+      register: igw_info
+      when: vpc_info.vpcs | length > 0
+
+    - name: Delete internet gateway
+      amazon.aws.ec2_vpc_igw:
+        vpc_id: "{{ vpc_id }}"
+        region: "{{ aws_region }}"
+        state: absent
+      when:
+        - vpc_info.vpcs | length > 0
+        - igw_info.internet_gateways | default([]) | length > 0
+
+    # ============================================
+    # STEP 7: Delete VPC
+    # ============================================
+    - name: Delete VPC
+      amazon.aws.ec2_vpc_net:
+        name: "{{ vpc_name }}"
+        cidr_block: "{{ vpc_cidr }}"
+        region: "{{ aws_region }}"
+        state: absent
+      when: vpc_info.vpcs | length > 0
+
+    # ============================================
+    # STEP 8: Delete IAM Resources (Sprint 2)
+    # ============================================
+    - name: Delete instance profile
+      amazon.aws.iam_instance_profile:
+        name: "project1-self_healing_devops_pipeline-ec2-profile"
+        state: absent
+      ignore_errors: true
+
+    - name: Delete IAM role
+      amazon.aws.iam_role:
+        name: "project1-self_healing_devops_pipeline-ec2-role"
+        state: absent
+      ignore_errors: true
+
+    # ============================================
+    # STEP 9: Clean up local files
+    # ============================================
+    - name: Remove generated variable files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "../group_vars/infrastructure.yml"
+        - "../group_vars/ec2_instance.yml"
+        - "../group_vars/iam_resources.yml"
+        - "../inventory/hosts"
+      ignore_errors: true
+
+    # ============================================
+    # Summary
+    # ============================================
+    - name: "=== TEARDOWN COMPLETE ==="
+      ansible.builtin.debug:
+        msg:
+          - "=========================================="
+          - "🗑️  All Lab Infrastructure Destroyed"
+          - "=========================================="
+          - ""
+          - "Deleted:"
+          - "  - EC2 instances: {{ ec2_info.instances | length }}"
+          - "  - VPC: {{ vpc_id | default('none found') }}"
+          - "  - Local variable files cleaned up"
+          - ""
+          - "To rebuild, run:"
+          - "  ansible-playbook playbooks/01_provision_vpc.yml"
+          - "  ansible-playbook playbooks/02_provision_ec2.yml"
+          - "=========================================="

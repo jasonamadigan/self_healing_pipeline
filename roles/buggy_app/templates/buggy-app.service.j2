@@ -1,0 +1,53 @@
+# ==============================================
+# Buggy App - Systemd Service Configuration
+# ==============================================
+# This service file defines how systemd manages
+# the Flask application.
+#
+# Key features:
+# - Automatic restart on failure (for demo purposes)
+# - Proper environment isolation
+# - Standard logging integration
+# ==============================================
+
+[Unit]
+Description=Buggy Flask Application (Project1 Self-Healing DevOps Pipeline)
+Documentation=https://github.com/your-repo/project1-self_healing_devops_pipeline
+After=network.target
+
+[Service]
+# Run as non-root user for security
+User=ubuntu
+Group=ubuntu
+
+# Working directory
+WorkingDirectory=/opt/buggy-app
+
+# Use the virtual environment Python
+Environment="PATH=/opt/buggy-app/venv/bin:/usr/local/bin:/usr/bin:/bin"
+
+# Start the application
+ExecStart=/opt/buggy-app/venv/bin/python /opt/buggy-app/app.py
+
+# Restart policy
+# For DEMO: we restart on failure so the app keeps running
+# In a real self-healing scenario, you might set this to "no"
+# and let the AI agent handle recovery
+Restart=on-failure
+RestartSec=5
+
+# Limit restart attempts to prevent infinite loops
+StartLimitInterval=60
+StartLimitBurst=3
+
+# Standard output/error go to journal
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier={{ buggy_app_name }}
+
+# Security hardening (optional but good practice)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

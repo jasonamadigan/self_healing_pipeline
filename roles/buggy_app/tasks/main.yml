@@ -1,0 +1,163 @@
+---
+# ==============================================
+# Role: buggy_app
+# Purpose: Deploy the intentionally buggy Flask application
+#
+# This application has several endpoints that crash:
+# - /crash/divide - ZeroDivisionError
+# - /crash/keyerror - KeyError
+# - /crash/typeerror - TypeError
+# - /crash/memory - MemoryError
+# - /crash/random - Random exception
+#
+# The app logs all errors with full tracebacks to:
+#   /var/log/buggy-app/application.log
+# ==============================================
+
+# ============================================
+# STEP 1: Install Python dependencies
+# ============================================
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+
+- name: Install Python and pip
+  ansible.builtin.apt:
+    name:
+      - python3
+      - python3-pip
+      - python3-venv
+    state: present
+  become: true
+
+# ============================================
+# STEP 2: Create application directory
+# ============================================
+- name: Create application directory
+  ansible.builtin.file:
+    path: /opt/buggy-app
+    state: directory
+    owner: ubuntu
+    group: ubuntu
+    mode: '0755'
+  become: true
+
+# ============================================
+# STEP 3: Create Python virtual environment
+# Best practice: isolate app dependencies
+# ============================================
+- name: Create virtual environment
+  ansible.builtin.command:
+    cmd: python3 -m venv /opt/buggy-app/venv
+    creates: /opt/buggy-app/venv/bin/python
+  become: true
+  become_user: ubuntu
+
+# ============================================
+# STEP 4: Install Flask in venv
+# ============================================
+- name: Install Flask in virtual environment
+  ansible.builtin.pip:
+    name:
+      - flask>=3.0.0
+      - gunicorn>=21.0.0
+    virtualenv: /opt/buggy-app/venv
+  become: true
+  become_user: ubuntu
+
+# ============================================
+# STEP 5: Deploy application code
+# ============================================
+- name: Deploy buggy application
+  ansible.builtin.template:
+    src: buggy_app.py.j2
+    dest: /opt/buggy-app/app.py
+    owner: ubuntu
+    group: ubuntu
+    mode: '0644'
+  become: true
+  notify: Restart Buggy App
+
+# ============================================
+# STEP 6: Ensure log directory exists with correct permissions
+# ============================================
+- name: Ensure log directory exists
+  ansible.builtin.file:
+    path: /var/log/buggy-app
+    state: directory
+    owner: ubuntu
+    group: ubuntu
+    mode: '0755'
+  become: true
+
+- name: Create empty log file if not exists
+  ansible.builtin.file:
+    path: /var/log/buggy-app/application.log
+    state: touch
+    owner: ubuntu
+    group: ubuntu
+    mode: '0644'
+  become: true
+  changed_when: false
+
+# ============================================
+# STEP 7: Deploy systemd service
+# WHY SYSTEMD:
+# - Automatic restart on crash
+# - Proper logging integration
+# - Standard Linux service management
+# - Boot-time startup
+# ============================================
+- name: Deploy systemd service file
+  ansible.builtin.template:
+    src: buggy-app.service.j2
+    dest: /etc/systemd/system/buggy-app.service
+    owner: root
+    group: root
+    mode: '0644'
+  become: true
+  notify:
+    - Reload systemd
+    - Restart Buggy App
+
+# ============================================
+# STEP 8: Start and enable service
+# ============================================
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+
+- name: Enable and start buggy-app service
+  ansible.builtin.systemd:
+    name: buggy-app
+    enabled: true
+    state: started
+  become: true
+
+# ============================================
+# STEP 9: Wait for app to be ready
+# ============================================
+- name: Wait for application to start
+  ansible.builtin.wait_for:
+    port: "{{ buggy_app_port }}"
+    delay: 5
+    timeout: 60
+
+# ============================================
+# STEP 10: Verify application is responding
+# ============================================
+- name: Test application health endpoint
+  ansible.builtin.uri:
+    url: "http://localhost:{{ buggy_app_port }}/health"
+    return_content: true
+  register: health_check
+  retries: 3
+  delay: 5
+  until: health_check.status == 200
+
+- name: Display health check result
+  ansible.builtin.debug:
+    msg: "Application health check: {{ health_check.content }}"

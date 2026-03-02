@@ -1,0 +1,45 @@
+---
+# ==============================================
+# Project1 Self-Healing DevOps Pipeline - Global Variables
+# ==============================================
+
+# AWS Configuration
+aws_region: us-east-1
+
+# VPC Configuration
+vpc_name: "project1-self_healing_devops_pipeline-vpc"
+vpc_cidr: "10.0.0.0/16"
+public_subnet_cidr: "10.0.1.0/24"
+availability_zone: "us-east-1a"
+allowed_inbound_cidr: "98.177.8.254/32"  # Replace with your IP: curl ifconfig.me
+
+# EC2 Configuration
+ec2_instance_name: "project1-self_healing_devops_pipeline-instance"
+ec2_instance_type: "t2.micro"  # Free Tier eligible!
+
+# Ubuntu 22.04 LTS AMI for us-east-1 (updated Jan 2024)
+# If this doesn't work, find the latest with:
+#   aws ec2 describe-images --owners 099720109477 \
+#     --filters "Name=name,Values=ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*" \
+#     --query "sort_by(Images, &CreationDate)[-1].ImageId" --output text
+ec2_ami_id: "ami-0c7217cdde317cfec"
+
+# SSH Key (must exist in AWS - see SPRINT_CHECKLIST.md Phase 1.3)
+ec2_key_name: "project1-self_healing_devops_pipeline-key"
+
+# Project Tags - Used for identification and cost tracking
+# These tags are applied to ALL resources for easy filtering
+project_tags:
+  Project: "Project1-Self-Healing-DevOps-Pipeline"
+  Environment: "Development"
+  ManagedBy: "Ansible"
+  Owner: "{{ lookup('env', 'USER') | default('lab-user', true) }}"
+
+
+# CloudWatch Configuration (Sprint 2)
+cloudwatch_log_group: "/project1-self_healing_devops_pipeline/application"
+cloudwatch_log_retention_days: 7
+
+# Buggy App Configuration (Sprint 2)
+buggy_app_port: 5000
+buggy_app_name: "buggy-flask-app"

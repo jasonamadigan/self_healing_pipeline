@@ -1,0 +1,172 @@
+---
+# ==============================================
+# Playbook: 01_provision_vpc.yml
+# Purpose: Create VPC and networking infrastructure
+# Sprint: 1
+# ==============================================
+- name: Provision VPC and Network Infrastructure
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - ../group_vars/all.yml
+
+  tasks:
+    # ============================================
+    # STEP 1: Create the VPC
+    # WHY: A VPC is your isolated network in AWS.
+    # We create our own rather than using the default
+    # for explicit control and documentation.
+    # ============================================
+    - name: Create VPC
+      amazon.aws.ec2_vpc_net:
+        name: "{{ vpc_name }}"
+        cidr_block: "{{ vpc_cidr }}"
+        region: "{{ aws_region }}"
+        tags: "{{ project_tags }}"
+        state: present
+      register: vpc_result
+
+    - name: Store VPC ID
+      ansible.builtin.set_fact:
+        vpc_id: "{{ vpc_result.vpc.id }}"
+
+    - name: Debug - Show VPC ID
+      ansible.builtin.debug:
+        msg: "Created VPC: {{ vpc_id }}"
+
+    # ============================================
+    # STEP 2: Create Internet Gateway
+    # WHY: The IGW is the "door" to the internet.
+    # Without it, nothing in the VPC can reach
+    # the outside world (or be reached from it).
+    # ============================================
+    - name: Create Internet Gateway
+      amazon.aws.ec2_vpc_igw:
+        vpc_id: "{{ vpc_id }}"
+        region: "{{ aws_region }}"
+        tags: "{{ project_tags | combine({'Name': vpc_name + '-igw'}) }}"
+        state: present
+      register: igw_result
+
+    - name: Store IGW ID
+      ansible.builtin.set_fact:
+        igw_id: "{{ igw_result.gateway_id }}"
+
+    # ============================================
+    # STEP 3: Create Public Subnet
+    # WHY: Subnets segment the VPC. A "public" subnet
+    # has a route to the IGW and can assign public IPs.
+    # Our EC2 instance will live here.
+    # ============================================
+    - name: Create Public Subnet
+      amazon.aws.ec2_vpc_subnet:
+        vpc_id: "{{ vpc_id }}"
+        cidr: "{{ public_subnet_cidr }}"
+        az: "{{ availability_zone }}"
+        region: "{{ aws_region }}"
+        map_public: true  # Auto-assign public IPs to instances
+        tags: "{{ project_tags | combine({'Name': vpc_name + '-public-subnet'}) }}"
+        state: present
+      register: subnet_result
+
+    - name: Store Subnet ID
+      ansible.builtin.set_fact:
+        subnet_id: "{{ subnet_result.subnet.id }}"
+
+    # ============================================
+    # STEP 4: Create Route Table with Internet Route
+    # WHY: Even with an IGW, traffic needs explicit
+    # routing instructions. This route table says
+    # "anything not local, send to the IGW."
+    # ============================================
+    - name: Create Route Table
+      amazon.aws.ec2_vpc_route_table:
+        vpc_id: "{{ vpc_id }}"
+        region: "{{ aws_region }}"
+        subnets:
+          - "{{ subnet_id }}"
+        routes:
+          - dest: "0.0.0.0/0"  # All non-local traffic
+            gateway_id: "{{ igw_id }}"  # Goes to internet
+        tags: "{{ project_tags | combine({'Name': vpc_name + '-public-rt'}) }}"
+        state: present
+      register: rt_result
+
+    # ============================================
+    # STEP 5: Create Security Group
+    # WHY: Security groups are stateful firewalls.
+    # We explicitly allow SSH (22) and our app port (5000).
+    # All other inbound traffic is denied by default.
+    # ============================================
+    - name: Create Security Group
+      amazon.aws.ec2_security_group:
+        name: "{{ vpc_name }}-sg"
+        description: "Security group for Project1 Self-Healing DevOps Pipeline - allows SSH and Flask app"
+        vpc_id: "{{ vpc_id }}"
+        region: "{{ aws_region }}"
+        rules:
+          # SSH access
+          # SECURITY NOTE: In production, restrict cidr_ip to your IP!
+          # For lab purposes, we allow from anywhere.
+          - proto: tcp
+            ports: 22
+            cidr_ip: "{{ allowed_inbound_cidr }}"
+            rule_desc: "SSH access (restrict in production!)"
+          # Flask application port
+          - proto: tcp
+            ports: 5000
+            cidr_ip: "{{ allowed_inbound_cidr }}"
+            rule_desc: "Flask app port"
+        rules_egress:
+          # Allow all outbound (needed for package installs, CloudWatch, etc.)
+          - proto: all
+            cidr_ip: "0.0.0.0/0"
+            rule_desc: "Allow all outbound"
+        tags: "{{ project_tags }}"
+        state: present
+      register: sg_result
+
+    - name: Store Security Group ID
+      ansible.builtin.set_fact:
+        security_group_id: "{{ sg_result.group_id }}"
+
+    # ============================================
+    # STEP 6: Save outputs for next playbook
+    # WHY: The EC2 playbook needs these IDs.
+    # We persist them to a file so playbooks can
+    # run independently.
+    # ============================================
+    - name: Save infrastructure IDs to file
+      ansible.builtin.copy:
+        content: |
+          ---
+          # Generated by 01_provision_vpc.yml
+          # Do not edit manually
+          vpc_id: "{{ vpc_id }}"
+          igw_id: "{{ igw_id }}"
+          subnet_id: "{{ subnet_id }}"
+          security_group_id: "{{ security_group_id }}"
+        dest: "../group_vars/infrastructure.yml"
+        mode: '0644'
+
+    # ============================================
+    # Summary
+    # ============================================
+    - name: "=== VPC PROVISIONING COMPLETE ==="
+      ansible.builtin.debug:
+        msg:
+          - "=========================================="
+          - "VPC Infrastructure Created Successfully!"
+          - "=========================================="
+          - ""
+          - "VPC ID:            {{ vpc_id }}"
+          - "Internet Gateway:  {{ igw_id }}"
+          - "Public Subnet:     {{ subnet_id }}"
+          - "Security Group:    {{ security_group_id }}"
+          - ""
+          - "Infrastructure IDs saved to: group_vars/infrastructure.yml"
+          - ""
+          - "NEXT STEP: Run 02_provision_ec2.yml"
+          - "=========================================="
